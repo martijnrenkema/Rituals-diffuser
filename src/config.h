@@ -63,7 +63,7 @@
 #elif defined(ESP32C3_SUPERMINI)
     // ESP32-C3 SuperMini - soldered to original Rituals Genie ESP8266 pads
     // Wiring: ESP32-C3 GPIO → Original ESP8266 GPIO pad (uses existing PCB traces)
-    // See CLAUDE.md for full wiring mapping
+    // See DEVELOPMENT.md for the full wiring mapping
     #define FAN_PWM_PIN         3       // GPIO3 → ESP8266 GPIO4 pad (fan PWM, blue wire)
     #define FAN_TACHO_PIN       4       // GPIO4 → ESP8266 GPIO5 pad (fan tachometer)
     #define LED_DATA_PIN        10      // GPIO10 → ESP8266 GPIO15 pad (WS2812 LED)

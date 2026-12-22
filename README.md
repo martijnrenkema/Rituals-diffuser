@@ -252,17 +252,13 @@ If an upload is interrupted (for example by a weak WiFi signal), the diffuser ke
   <img src="docs/images/firmware-update.png" alt="Firmware Update" width="300"/>
 </p>
 
-### Method 2: PlatformIO OTA (Developers)
+### Method 2: PlatformIO OTA (ESP32 / ESP32-C3, Developers)
+
+> **ESP8266:** methods 2 and 3 don't work on this chip, because ArduinoOTA is disabled there to save memory. Use the web interface (Method 1).
 
 After the first serial flash, use OTA for subsequent updates:
 
 ```bash
-# ESP8266 - Firmware
-pio run -e esp8266_ota -t upload
-
-# ESP8266 - Filesystem (LittleFS)
-pio run -e esp8266_ota -t uploadfs
-
 # ESP32 - Firmware
 pio run -e esp32_ota -t upload
 
@@ -278,21 +274,20 @@ pio run -e esp32c3_ota -t uploadfs
 - Device must be on same network as your computer
 - Default hostname: `rituals-diffuser.local`
 - Default OTA password: `diffuser-ota` (configurable in web UI → Settings → Passwords)
-- OTA port: 3232 (ESP32) / 8266 (ESP8266)
+- OTA port: 3232
 
 > **Note:** OTA updates don't require flash addresses - the ESP framework handles this automatically.
 
-### Method 3: Manual OTA with espota.py
+### Method 3: Manual OTA with espota.py (ESP32 / ESP32-C3)
 
 For firmware updates without PlatformIO:
 
 ```bash
-# Download espota.py from Arduino ESP32/ESP8266 repository
-# ESP8266: use port 8266 instead of 3232
+# Download espota.py from the Arduino ESP32 repository
 python espota.py -i <device-ip> -p 3232 -a diffuser-ota -f firmware.bin
 ```
 
-> **Tip:** For filesystem updates, use the web interface instead - it's easier than espota.py for SPIFFS/LittleFS.
+> **Tip:** For filesystem updates, use the web interface instead - it's easier than espota.py for SPIFFS.
 
 ### ESP32 Dual Partition Safety
 
@@ -393,7 +388,7 @@ Tip: give the diffuser a fixed IP address in your router and use that address fo
 | Function | Default Password | Changeable |
 |----------|------------------|------------|
 | WiFi AP | `diffuser123` | Yes |
-| OTA Updates | `diffuser-ota` | Yes |
+| OTA Updates (ESP32 / ESP32-C3) | `diffuser-ota` | Yes |
 
 Change passwords in the web interface under Settings → Passwords. 8 to 31 characters. Restart required after change.
 
@@ -422,7 +417,7 @@ Outside night hours the LED runs at full brightness.
 ### OTA upload fails
 1. Ensure device is on same network
 2. Try using IP address instead of hostname
-3. Check port 3232 (ESP32) or 8266 (ESP8266) is not blocked
+3. PlatformIO or espota.py: check that port 3232 is not blocked. These work on ESP32 and ESP32-C3 only; on the ESP8266, use the web interface
 4. Fallback: flash via serial connection
 
 ### Fan not spinning
@@ -506,7 +501,7 @@ Look for these log messages:
 │   ├── update_checker.*      # GitHub release check / auto-update (ESP32)
 │   ├── sync_ota.*            # ESP8266 Safe Update mode
 │   ├── state_lock.*          # Mutex between web handlers and main loop (ESP32)
-│   └── ota_handler.*         # ArduinoOTA
+│   └── ota_handler.*         # ArduinoOTA (ESP32)
 ├── data_src/                 # Web interface sources
 ├── data/                     # Gzipped web files (LittleFS on ESP8266, SPIFFS on ESP32)
 │   ├── index.html.gz
