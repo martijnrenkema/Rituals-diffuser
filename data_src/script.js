@@ -16,11 +16,17 @@ function toast(msg,bad){
     toastTimer=setTimeout(()=>t.classList.add('hidden'),3500);
 }
 async function post(url,params){
-    const r=await fetch(url,{method:'POST',body:new URLSearchParams(params||{})});
-    let d={};
-    try{d=await r.json()}catch(e){}
-    if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
-    return d;
+    // Time out like getJSON(); longer, because the diffuser may be busy for a few seconds
+    const ac=new AbortController(),t=setTimeout(()=>ac.abort(),10000);
+    try{
+        const r=await fetch(url,{method:'POST',body:new URLSearchParams(params||{}),signal:ac.signal});
+        let d={};
+        try{d=await r.json()}catch(e){}
+        if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+        return d;
+    }catch(e){
+        throw e.name==='AbortError'?new Error('No answer from the diffuser'):e;
+    }finally{clearTimeout(t)}
 }
 async function getJSON(url){
     // Time out: an unreachable diffuser would otherwise keep requests hanging
@@ -369,7 +375,7 @@ $('#device-form').onsubmit=async e=>{
     try{
         await post('/api/device',{name:name});
         $('#dev-name').textContent=name;$('#name-sum').textContent=name;
-        toast('Name saved. Restart the diffuser to update Home Assistant.');
+        toast('Name saved');
     }catch(err){toast(err.message,true)}
 };
 
@@ -407,6 +413,7 @@ $('#reset').onclick=async()=>{
 };
 
 // ---------- diagnostics ----------
+let calTimer;
 async function fetchDiagnostic(){
     try{updateDiagnostic(await getJSON('/api/diagnostic'))}catch(e){console.error(e)}
 }
@@ -435,6 +442,9 @@ function updateDiagnostic(d){
             $('#min-pwm-val').textContent=d.fan.min_pwm;
             $('#min-pwm-input').value=d.fan.min_pwm;
         }
+        // Follow a calibration until it is done (takes up to 2 minutes)
+        clearTimeout(calTimer);
+        if(d.fan.calibrating)calTimer=setTimeout(fetchDiagnostic,2000);
     }
 }
 async function pollButtons(){
@@ -458,7 +468,7 @@ $$('.diag-fan').forEach(btn=>btn.onclick=async()=>{
         await post('/api/diagnostic/fan',{action:a});
         if(a==='test')$('#fan-status-text').textContent='Testing...';
         if(a==='calibrate')$('#fan-status-text').textContent='Calibrating...';
-        setTimeout(fetchDiagnostic,a==='test'?5000:a==='calibrate'?15000:500);
+        setTimeout(fetchDiagnostic,a==='test'?5000:a==='calibrate'?1000:500);
     }catch(err){toast(err.message,true)}
 });
 $('#set-min-btn').onclick=async()=>{

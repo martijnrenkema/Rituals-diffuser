@@ -40,13 +40,20 @@ bool factoryResetWarning = false;
 static uint8_t pendingSpeedSave = 0;
 static unsigned long speedChangedAt = 0;
 
-// Write settings that are still waiting for their debounce delay.
-// Call before any intentional restart.
+// Write settings that are still waiting for their debounce delay
 void flushPendingSettings() {
     if (pendingSpeedSave > 0) {
         storage.setFanSpeed(pendingSpeedSave);
         pendingSpeedSave = 0;
     }
+}
+
+// Store everything that is only in RAM: fan speed, runtime and log entries.
+// Call before any intentional restart (not after a factory reset).
+void saveBeforeRestart() {
+    flushPendingSettings();
+    fanController.saveRuntime();
+    logger.save(true);  // Does nothing while the filesystem is unmounted
 }
 
 // Configure NTP time sync
@@ -211,9 +218,9 @@ void onFanStateChange(bool on, uint8_t speed) {
     mqttHandler.requestStatePublish();
 
     // Persist speed once it has been stable for FAN_SPEED_SAVE_DELAY_MS
-    // (dragging the web slider would otherwise write flash on every step)
-    if (speed == 0) return;
-    if (speed == storage.getSettings().fanSpeed) {
+    // (dragging the web slider would otherwise write flash on every step).
+    // Speed 0 means off: drop the steps passed on the way down as well.
+    if (speed == 0 || speed == storage.getSettings().fanSpeed) {
         pendingSpeedSave = 0;
     } else {
         pendingSpeedSave = speed;
@@ -237,7 +244,13 @@ void onOTAStart() {
     otaInProgress = true;
     updateLedStatus();
     fanController.turnOff();
+    flushPendingSettings();  // ArduinoOTA restarts by itself when it is done
     logger.info("OTA update started");
+}
+
+// The main loop stands still during an ArduinoOTA upload: keep the LED blinking
+void onOTAProgress(int) {
+    ledController.loop();
 }
 
 void onOTAEnd() {
@@ -281,8 +294,7 @@ void onRearButton(ButtonEvent event) {
     if (event == ButtonEvent::SHORT_PRESS) {
         Serial.println("[MAIN] Restart triggered by button");
         logger.info("Restart triggered by button");
-        logger.save();
-        flushPendingSettings();
+        saveBeforeRestart();
         blinkBeforeRestart(500);
         ESP.restart();
     } else if (event == ButtonEvent::HOLD_WARNING) {
@@ -296,10 +308,11 @@ void onRearButton(ButtonEvent event) {
     } else if (event == ButtonEvent::LONG_PRESS) {
         Serial.println("[MAIN] Factory reset triggered!");
         logger.warn("Factory reset triggered");
-        logger.save();
+        logger.save(true);
         factoryResetWarning = false;
         blinkBeforeRestart(1500);
         storage.reset();
+        wifiManager.eraseCredentials();
         ESP.restart();
     }
 }
@@ -386,6 +399,7 @@ void setup() {
     otaHandler.onStart(onOTAStart);
     otaHandler.onEnd(onOTAEnd);
     otaHandler.onError(onOTAError);
+    otaHandler.onProgress(onOTAProgress);
 
     // Initialize RFID (all platforms with RC522_ENABLED)
 #if defined(RC522_ENABLED)
@@ -451,13 +465,17 @@ void loop() {
     mqttHandler.loop();
     yield();
 
-    unsigned long now = millis();
     {
         StateLock lock;
+        // Read the clock after taking the lock: a web request handled while
+        // waiting for it sets newer timestamps (speedChangedAt), and the
+        // subtraction below would wrap around
+        unsigned long now = millis();
 
-        // Check for urgent log saves (ERROR/WARN logs need saving).
-        // Never write the filesystem while an OTA upload may be replacing it.
-        if (!otaInProgress && logger.needsUrgentSave()) {
+        // Save logs: warnings and errors right away, the rest at most once a
+        // minute (save() decides). Never write the filesystem while an OTA
+        // upload may be replacing it.
+        if (!otaInProgress) {
             logger.save();
         }
 
@@ -471,24 +489,20 @@ void loop() {
             flushPendingSettings();
         }
 
-        // Periodic tasks every minute
-        if (now - lastNightModeCheck >= 60000) {
+        // Every few seconds, so the LED is dimmed soon after a restart at night
+        // (as soon as the time is known). Only acts on day/night changes.
+        if (now - lastNightModeCheck >= NIGHT_MODE_CHECK_INTERVAL_MS) {
             checkNightMode(false);
             lastNightModeCheck = now;
-
-            // Save logs periodically (only writes if dirty)
-            if (!otaInProgress) {
-                logger.save();
-            }
         }
     }
 
 #ifdef PLATFORM_ESP8266
     // Log heap every 60 seconds for OOM debugging
     static unsigned long lastHeapLog = 0;
-    if (now - lastHeapLog > 60000) {
+    if (millis() - lastHeapLog > 60000) {
         Serial.printf("[HEAP] Free: %u bytes\n", ESP.getFreeHeap());
-        lastHeapLog = now;
+        lastHeapLog = millis();
     }
 #endif
 

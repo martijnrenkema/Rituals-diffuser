@@ -19,7 +19,7 @@
 // External functions and flag from main.cpp
 extern void updateLedStatus();
 extern void checkNightMode(bool force);
-extern void flushPendingSettings();
+extern void saveBeforeRestart();
 extern volatile bool otaInProgress;
 
 #ifdef PLATFORM_ESP8266
@@ -214,13 +214,14 @@ void WebServer::loop() {
         _pendingReset = false;
         actionProcessed = true;
         storage.reset();
+        wifiManager.eraseCredentials();
         ESP.restart();
     }
 
     if (_pendingRestart) {
         _pendingRestart = false;
         actionProcessed = true;
-        flushPendingSettings();
+        saveBeforeRestart();
         ESP.restart();
     }
 
@@ -281,7 +282,9 @@ void WebServer::handleUploadChunk(AsyncWebServerRequest* request, bool filesyste
         // or an update already running (ArduinoOTA / GitHub updater).
         // Rejected requests never become _uploadRequest, so all their chunks
         // are ignored and handleUploadDone() answers 409.
-        if (!isSameOrigin(request) || _uploadActive || Update.isRunning()) {
+        // otaInProgress covers the moment between the two files of a GitHub
+        // update, when Update itself is idle.
+        if (!isSameOrigin(request) || _uploadActive || otaInProgress || Update.isRunning()) {
             return;
         }
 
@@ -413,6 +416,7 @@ void WebServer::setupRoutes() {
     #if defined(RC522_ENABLED) && !defined(PLATFORM_ESP8266)
     // Read-only raw tag pages of the current cartridge, for research
     _server->on("/api/rfid/pages", HTTP_GET, [](AsyncWebServerRequest* request) {
+        LOCK_OR_503(request);
         StaticJsonDocument<640> doc;
         doc["uid"] = rfidGetLastUID();
         doc["pages"] = rfidGetLastPagesHex();
@@ -481,11 +485,12 @@ void WebServer::setupRoutes() {
 
     // System logs - stream JSON directly into the response so we never hold the
     // full payload in heap (critical on ESP8266 with limited RAM).
-    // Pre-size the stream buffer to one alloc instead of growing under
-    // backpressure (default ~1460 bytes; full log JSON can reach ~2.4 KB).
+    // Pre-size the stream buffer exactly: beyond its size it is reallocated and
+    // copied for every few bytes written, and a full log is ~14 KB on ESP32
+    // (~2.4 KB on ESP8266).
     _server->on("/api/logs", HTTP_GET, [](AsyncWebServerRequest* request) {
         LOCK_OR_503(request);
-        AsyncResponseStream* response = request->beginResponseStream("application/json", 4096);
+        AsyncResponseStream* response = request->beginResponseStream("application/json", logger.jsonLength() + 1);
         logger.streamJson(*response);
         request->send(response);
     });
@@ -522,6 +527,7 @@ void WebServer::setupRoutes() {
             String name = request->getParam("name", true)->value();
             if (name.length() > 0 && name.length() < 32) {
                 storage.setDeviceName(name.c_str());
+                mqttHandler.requestDiscovery();  // Home Assistant shows the new name
                 request->send(200, "application/json", "{\"success\":true,\"message\":\"Device name saved\"}");
             } else {
                 request->send(400, "application/json", "{\"error\":\"Name must be 1-31 characters\"}");
@@ -590,40 +596,6 @@ void WebServer::setupRoutes() {
     _server->on("/api/update/filesystem", HTTP_POST, useSafeMode);
     #endif
 
-    // Captive portal detection endpoints
-    // Use PROGMEM strings to save RAM on ESP8266
-    static const char PROGMEM captiveSuccess[] = "<html><body>Success</body></html>";
-
-    // Android requests /generate_204 - returning 204 signals "no internet" which triggers portal popup
-    _server->on("/generate_204", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send(204);
-    });
-    // Some Android variants
-    _server->on("/gen_204", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send(204);
-    });
-    // iOS/macOS captive portal detection
-    _server->on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send_P(200, "text/html", captiveSuccess);
-    });
-    _server->on("/library/test/success.html", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send_P(200, "text/html", captiveSuccess);
-    });
-    // Windows captive portal detection
-    _server->on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send(200, "text/plain", F("Microsoft Connect Test"));
-    });
-    _server->on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send(200, "text/plain", F("Microsoft NCSI"));
-    });
-    // Firefox captive portal detection
-    _server->on("/canonical.html", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send_P(200, "text/html", captiveSuccess);
-    });
-    _server->on("/success.txt", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->send(200, "text/plain", F("success"));
-    });
-
     // Static files last: the static handler hits the filesystem for every
     // request it is asked about, so API routes must be matched before it.
     // Only while the web interface is complete: during a filesystem update or
@@ -642,7 +614,11 @@ void WebServer::setupRoutes() {
                 request->send(response);
                 return;
             }
-            // Captive portal: redirect everything else to the config page
+            // Captive portal: redirect everything else to the config page. This
+            // includes the connectivity checks of phones and laptops
+            // (/generate_204, /hotspot-detect.html, /connecttest.txt, ...):
+            // they open the setup page by themselves when the answer is a
+            // redirect. The expected answer would mean "internet works".
             if (wifiManager.isAPMode()) {
                 request->redirect("http://192.168.4.1/");
                 return;
@@ -774,6 +750,8 @@ void WebServer::handleStatus(AsyncWebServerRequest* request) {
 }
 
 void WebServer::handleStatusLite(AsyncWebServerRequest* request) {
+    LOCK_OR_503(request);
+
     // Lite status endpoint for frequent polling - uses StaticJsonDocument on STACK
     // to avoid heap allocation and fragmentation on ESP8266
     // Contains only data needed for UI polling updates
@@ -1046,31 +1024,27 @@ void WebServer::handleSavePasswords(AsyncWebServerRequest* request) {
     if (rejectCrossSite(request)) return;
     LOCK_OR_503(request);
 
-    bool changed = false;
+    // Check both before storing either. The maximum is the storage size: a
+    // longer password would be cut off, and then not work.
+    const size_t maxLen = sizeof(DiffuserSettings::otaPassword) - 1;
+    static_assert(sizeof(DiffuserSettings::otaPassword) == sizeof(DiffuserSettings::apPassword),
+                  "one length check for both passwords");
+    String otaPass, apPass;
+    if (request->hasParam("ota_password", true)) otaPass = request->getParam("ota_password", true)->value();
+    if (request->hasParam("ap_password", true)) apPass = request->getParam("ap_password", true)->value();
 
-    if (request->hasParam("ota_password", true)) {
-        String otaPass = request->getParam("ota_password", true)->value();
-        if (otaPass.length() >= 8) {
-            storage.setOTAPassword(otaPass.c_str());
-            changed = true;
-        } else if (otaPass.length() > 0) {
-            request->send(400, "application/json", "{\"error\":\"OTA password must be at least 8 characters\"}");
-            return;
-        }
+    if (otaPass.length() > 0 && (otaPass.length() < 8 || otaPass.length() > maxLen)) {
+        request->send(400, "application/json", "{\"error\":\"OTA password must be 8-31 characters\"}");
+        return;
     }
-
-    if (request->hasParam("ap_password", true)) {
-        String apPass = request->getParam("ap_password", true)->value();
-        if (apPass.length() >= 8) {
-            storage.setAPPassword(apPass.c_str());
-            changed = true;
-        } else if (apPass.length() > 0) {
-            request->send(400, "application/json", "{\"error\":\"AP password must be at least 8 characters\"}");
-            return;
-        }
+    if (apPass.length() > 0 && (apPass.length() < 8 || apPass.length() > maxLen)) {
+        request->send(400, "application/json", "{\"error\":\"AP password must be 8-31 characters\"}");
+        return;
     }
+    if (otaPass.length() > 0) storage.setOTAPassword(otaPass.c_str());
+    if (apPass.length() > 0) storage.setAPPassword(apPass.c_str());
 
-    if (changed) {
+    if (otaPass.length() > 0 || apPass.length() > 0) {
         request->send(200, "application/json", "{\"success\":true,\"message\":\"Passwords saved. Restart device to apply.\"}");
     } else {
         request->send(400, "application/json", "{\"error\":\"No valid passwords provided\"}");
@@ -1113,10 +1087,12 @@ void WebServer::handleSaveNightMode(AsyncWebServerRequest* request) {
     if (rejectCrossSite(request)) return;
     LOCK_OR_503(request);
 
-    bool enabled = false;
-    uint8_t start = 22;
-    uint8_t end = 7;
-    uint8_t brightness = 10;
+    // A parameter that is left out keeps its stored value
+    const DiffuserSettings& settings = storage.getSettings();
+    bool enabled = settings.nightModeEnabled;
+    uint8_t start = settings.nightModeStart;
+    uint8_t end = settings.nightModeEnd;
+    uint8_t brightness = settings.nightModeBrightness;
 
     if (request->hasParam("enabled", true)) {
         enabled = request->getParam("enabled", true)->value() == "true";
@@ -1254,7 +1230,7 @@ void WebServer::handleDiagnosticFan(AsyncWebServerRequest* request) {
                 int speed = request->getParam("value", true)->value().toInt();
                 speed = constrain(speed, 0, 100);
                 fanController.setSpeed(speed);
-                if (!fanController.isOn()) fanController.turnOn();
+                if (speed > 0 && !fanController.isOn()) fanController.turnOn();
 
                 StaticJsonDocument<128> doc;
                 doc["success"] = true;
@@ -1267,7 +1243,9 @@ void WebServer::handleDiagnosticFan(AsyncWebServerRequest* request) {
             }
         } else if (action == "rawpwm") {
             // Direct PWM value test (0-255)
-            if (request->hasParam("value", true)) {
+            if (fanController.isCalibrating()) {
+                request->send(409, "application/json", "{\"error\":\"Calibration in progress\"}");
+            } else if (request->hasParam("value", true)) {
                 int pwm = request->getParam("value", true)->value().toInt();
                 pwm = constrain(pwm, 0, 255);
                 fanController.setRawPWM(pwm);

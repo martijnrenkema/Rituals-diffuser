@@ -14,7 +14,14 @@
     #include <Update.h>
     #include "filesystem.h"
     #include "fan_controller.h"
+    #include "led_controller.h"
+    #include "mqtt_handler.h"
     #include "state_lock.h"
+
+    // From main.cpp
+    extern volatile bool otaInProgress;
+    extern void updateLedStatus();
+    extern void saveBeforeRestart();
 #endif
 
 UpdateChecker updateChecker;
@@ -221,7 +228,9 @@ bool UpdateChecker::fetchGitHubRelease() {
 #else
     filter["assets"][0]["name"] = true;
     filter["assets"][0]["browser_download_url"] = true;
-    DynamicJsonDocument doc(1536);
+    // ~200 bytes per release file. Six files need ~1.2 KB; leave room for more,
+    // because a document that is too small fails every update check.
+    DynamicJsonDocument doc(3072);
 #endif
     WiFiClient* stream = http.getStreamPtr();
     DeserializationError err = deserializeJson(doc, *stream, DeserializationOption::Filter(filter));
@@ -368,6 +377,12 @@ bool UpdateChecker::downloadAndInstall(const char* url, int updateType, const ch
     const unsigned long OTA_STREAM_TIMEOUT = 30000;
 
     while (http.connected() && written < (size_t)contentLength) {
+        // The main loop stands still during the download: keep the LED blinking
+        {
+            StateLock lock(10);  // Skip a frame rather than hold up the download
+            if (lock.locked()) ledController.loop();
+        }
+
         size_t available = stream->available();
         if (available > 0) {
             size_t toRead = min(available, sizeof(buffer));
@@ -429,11 +444,15 @@ void UpdateChecker::performOTAUpdate() {
     memset(_info.errorMessage, 0, sizeof(_info.errorMessage));
     if (_stateCallback) _stateCallback();
 
-    // The main loop (timer, interval mode, auto-off) doesn't run during the
-    // download, so don't leave the fan spinning unattended
+    // The main loop (timer, interval mode, auto-off, MQTT) doesn't run during
+    // the download: turn the fan off, say goodbye to the broker, and show the
+    // update on the LED. otaInProgress also keeps web uploads out.
     {
         StateLock lock;
+        otaInProgress = true;
         fanController.turnOff();
+        mqttHandler.disconnect();
+        updateLedStatus();
     }
 
     // Step 1: Download and install firmware
@@ -443,6 +462,11 @@ void UpdateChecker::performOTAUpdate() {
         logger.warnf("Update failed: %s", _info.errorMessage);
         _info.downloadProgress = 0;
         _state = UpdateCheckState::ERROR;
+        {
+            StateLock lock;
+            otaInProgress = false;
+            updateLedStatus();
+        }
         if (_stateCallback) _stateCallback();
         return;
     }
@@ -468,6 +492,10 @@ void UpdateChecker::performOTAUpdate() {
     _info.downloadProgress = 100;
     if (_stateCallback) _stateCallback();
 
+    {
+        StateLock lock;
+        saveBeforeRestart();
+    }
     delay(1000);
     ESP.restart();
 }

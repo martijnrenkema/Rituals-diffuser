@@ -7,7 +7,7 @@ Custom firmware for the Rituals Perfume Genie diffuser (V1 and V2). Replaces the
   <img src="docs/images/desktop.png" alt="Web Interface on desktop" width="520"/>
 </p>
 
-![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen)
+![Version](https://img.shields.io/badge/Version-2.0.3-brightgreen)
 ![ESP32](https://img.shields.io/badge/ESP32-Tested-blue)
 ![ESP32-C3](https://img.shields.io/badge/ESP32--C3-Supported-blue)
 ![ESP8266](https://img.shields.io/badge/ESP8266-Tested-blue)
@@ -373,7 +373,7 @@ Tip: give the diffuser a fixed IP address in your router and use that address fo
 | WiFi AP | `diffuser123` | Yes |
 | OTA Updates | `diffuser-ota` | Yes |
 
-Change passwords in the web interface under Settings → Passwords. Minimum 8 characters. Restart required after change.
+Change passwords in the web interface under Settings → Passwords. 8 to 31 characters. Restart required after change.
 
 ### Night Mode
 
@@ -551,6 +551,32 @@ This project is not affiliated with Rituals Cosmetics. Use at your own risk. Mod
 
 ## Changelog
 
+### v2.0.3
+**Fan:**
+- Calibration found a minimum PWM that was much too low (5 instead of 30 on the test device): below its real minimum the fan jerks now and then, and one jerk counted as turning. It now needs 5 seconds of uninterrupted rotation, and waits until a running fan stands still before it starts. Worth running again if the fan doesn't turn at low speeds
+- Turning the fan off during a calibration stops the calibration. It was ignored, so an update could start with the fan running
+- Changing the minimum PWM or the PWM inversion no longer starts the fan during an interval pause
+- Turning the fan on after moving the slider to 0 uses the last saved speed instead of always 50%
+- Interval times above 255 seconds are limited to the maximum instead of wrapping around (300 became 44)
+- Runtime no longer loses part of a minute at every save, or up to 30 minutes (ESP8266: up to 6 hours) at a restart
+
+**Connection:**
+- ESP32: an MQTT broker that can't be reached held up buttons, timer and LED for much longer than the intended 3 seconds per attempt
+- ESP32: WiFi power saving was switched on again after AP mode; possible crash when WiFi dropped during a roaming scan
+- The access point is retried when it fails to start
+- AP mode: the connectivity checks of phones and laptops are redirected to the setup page. They were answered with "internet works", so the page didn't open by itself
+- A new device name is sent to Home Assistant right away, without a restart
+
+**Other:**
+- Factory reset also erases the WiFi credentials that the WiFi driver stores itself
+- Rear button: a factory reset can no longer follow without the red warning blink when the diffuser was busy for a moment
+- The LED blinks during ArduinoOTA, GitHub and Safe Update updates; settings, runtime and logs are saved before every restart
+- The usage of a cartridge no longer falls back when the same cartridge is detected again before its count was written to the tag
+- OTA and AP passwords longer than 31 characters are refused; they were cut off without a message and then didn't work
+- `POST /api/night`: a parameter that is left out keeps its stored value
+- Web interface: a command that gets no answer reports an error after 10 seconds
+- ESP32: status requests no longer read data while the main loop is changing it; the log page needs far less memory copying
+
 ### v2.0.2
 **Web interface:**
 - The interval switch and the interval times no longer jump back to their old value for a few seconds after changing them
@@ -628,37 +654,5 @@ This project is not affiliated with Rituals Cosmetics. Use at your own risk. Mod
 **Firmware:**
 - New `POST /api/restart` endpoint (used by "Restart device" in Settings)
 - ESP32-C3 reports its platform as `ESP32-C3`
-
-### v1.10.0
-**Bug Fixes:**
-- Front button AP mode no longer disappears after a few seconds (the background WiFi retry fired immediately and closed the AP)
-- Total runtime no longer double-counted in Home Assistant (web UI and MQTT now show the same value)
-- `/api/status/lite` and `/api/diagnostic/buttons` were answered by the wrong handler (route prefix matching); the diagnostics button test works again and status polling uses the light endpoint
-- Failed, interrupted or stalled web OTA uploads no longer leave the device stuck in OTA mode (purple LED), and can no longer interfere with an ArduinoOTA or GitHub update that is already running (ESP32)
-- ESP8266: `/api/update/firmware` and `/api/update/filesystem` crashed the device when called directly (Update can't run in the async context). They now return 400; uploads go through Safe Update mode as before
-- ESP8266 Safe Update mode recovers from an interrupted upload instead of rejecting every retry until power-cycle
-- Filesystem is unmounted and log writes are paused during a web OTA upload, preventing a corrupted filesystem image
-- Night mode brightness 0% now really keeps the LED off, and daytime brightness is the same (100%) whether night mode is enabled or not
-- Default OTA password is `diffuser-ota` again, as documented (was derived from the MAC address). ESP32 users who used the old `ota-xxxxxx` default with espota/PlatformIO must switch to `diffuser-ota` (or set their own in the web UI)
-- LED reconnect status updates immediately when WiFi comes back on its own
-- MQTT host/user/password length validation matches the storage size (no silent truncation)
-- "Web interface files missing" page names the correct filesystem image
-
-**ESP8266 RAM (static RAM 75.7% → 61.6%, ~12 KB more free heap):**
-- Removed unused `ASYNCWEBSERVER_REGEX` build flag: no route uses regex, but it pulled in `std::regex` and the C++ locale tables (~11 KB RAM, ~190 KB flash; ESP32: ~5 KB RAM, ~240 KB flash)
-- EEPROM buffer is only allocated while settings are read or written (~440 bytes heap)
-- Update checker skips the release asset list on ESP8266 (no auto-update there): ~1 KB less heap during the TLS check, and no risk of the JSON document overflowing on releases with many files
-- ESP32-only update URLs no longer reserved on ESP8266 (392 bytes)
-
-**Improvements:**
-- Platform and library versions pinned exactly in `platformio.ini` (reproducible builds)
-- Rear button: factory reset now needs a 5 second hold. After 1s the LED blinks red as a warning; releasing cancels.
-- CSRF protection: state-changing API requests coming from another website (Origin/Referer not matching the device) are rejected, so a web page can no longer trigger reset/upload through your browser. Scripts and curl are unaffected.
-- ESP32: HTTP handlers and the main loop are serialized with a mutex (no more races between web requests and fan/MQTT/LED updates)
-- ESP8266 Safe Update mode turns the fan off and restarts automatically after 10 minutes without activity
-- Fan speed is saved 5s after the last change instead of on every slider step (less flash wear)
-- Web OTA upload turns the fan off; fan calibration saves runtime and updates LED/MQTT
-- Static files are matched after API routes (fewer filesystem lookups per API call)
-- MQTT reconnect backoff capped at 60s as intended
 
 For older versions, see [GitHub Releases](https://github.com/martijnrenkema/Rituals-diffuser/releases).

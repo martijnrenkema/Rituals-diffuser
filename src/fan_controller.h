@@ -25,7 +25,9 @@ public:
     // Interval mode
     void setIntervalMode(bool enabled);
     bool isIntervalMode();
-    void setIntervalTimes(uint8_t onSeconds, uint8_t offSeconds);
+    // Plain ints: clamped to INTERVAL_MIN..INTERVAL_MAX here. A uint8_t would
+    // wrap before the clamp (300 s became 44 s).
+    void setIntervalTimes(int onSeconds, int offSeconds);
     uint8_t getIntervalOnTime();
     uint8_t getIntervalOffTime();
 
@@ -54,6 +56,8 @@ public:
     // Runtime statistics
     uint32_t getSessionRuntimeMinutes();
     uint32_t getTotalRuntimeMinutes();
+    // Store the runtime so far. Call before an intentional restart.
+    void saveRuntime();
 
     // Callback for state changes
     typedef void (*StateChangeCallback)(bool on, uint8_t speed);
@@ -107,14 +111,18 @@ private:
     // Runtime tracking
     unsigned long _sessionStartTime = 0;
     unsigned long _lastRuntimeSave = 0;
-    uint32_t _sessionRuntime = 0;  // Minutes this session
+    uint32_t _runtimeCarryMs = 0;  // Part of a minute left over from the previous session
 
     // Callback
     StateChangeCallback _stateCallback = nullptr;
 
     void applyPWM(uint8_t percent);
+    void writePWM(uint8_t value);       // Raw duty cycle to the pin
+    // Speed the output should have now: 0 when off or in an interval pause
+    uint8_t targetPercent() { return (_isOn && (!_intervalMode || _intervalCurrentlyOn)) ? _speed : 0; }
     void notifyStateChange();
     void updateRuntimeStats();
+    void storeRuntime(unsigned long now);
 
 public:
     // Debug/diagnostic functions
@@ -134,7 +142,11 @@ private:
     uint8_t _currentPWM = 0;
 
     // Calibration
+    void runCalibration(unsigned long now);
+    void endCalibration();
     bool _calibrating = false;
+    bool _calibrationSpinDown = false;  // Waiting for a running fan to stop
+    unsigned long _calibrationSteadySince = 0;  // Uninterrupted rotation since (0 = not turning)
     uint8_t _calibrationPWM = 0;
     unsigned long _calibrationStart = 0;
     unsigned long _lastCalibrationStep = 0;

@@ -16,6 +16,7 @@
 // External variables from main.cpp
 extern volatile bool otaInProgress;
 extern void updateLedStatus();
+extern void saveBeforeRestart();
 
 // Flag to signal main loop to switch to sync OTA mode
 volatile bool requestSyncOTAMode = false;
@@ -117,8 +118,10 @@ void runSyncOTAServer() {
     // Note: Don't use logger during OTA - it writes to flash which can conflict
 
     // The main loop (fan timer, interval mode) stops running from here on,
-    // so don't leave the fan spinning unattended
+    // so don't leave the fan spinning unattended. Safe mode always ends with a
+    // restart, so store what is only in RAM now, before any flash update.
     fanController.turnOff();
+    saveBeforeRestart();
 
     // Stop MQTT to free memory and prevent interference
     mqttHandler.disconnect();
@@ -300,6 +303,7 @@ void runSyncOTAServer() {
     // This is blocking - takes over from main loop
     while (true) {
         syncServer.handleClient();
+        ledController.loop();  // The main loop no longer does this
         ESP.wdtFeed();
         delay(10);
 

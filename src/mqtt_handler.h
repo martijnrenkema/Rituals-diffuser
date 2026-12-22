@@ -54,12 +54,10 @@ public:
     void disconnect();
     bool isConnected();
 
-    // Home Assistant Discovery (non-blocking, starts state machine)
-    void publishDiscovery();
-    void removeDiscovery();
+    // Publish the Home Assistant discovery again, e.g. after the device name
+    // changed (non-blocking, picked up by loop())
+    void requestDiscovery() { _discoveryPending = true; }
 
-    // State publishing (non-blocking, starts state machine)
-    void publishState();
     void publishAvailability(bool online);
 
     // Request state publish (safe to call from any context, interrupt-safe)
@@ -87,6 +85,10 @@ private:
     unsigned long _lastStatePublish = 0;
     unsigned long _lastPublishStep = 0;
     bool _discoveryPublished = false;
+    volatile bool _discoveryPending = false;     // requestDiscovery() called
+    // Copy of _mqttClient.connected() for other tasks. connected() itself closes
+    // the socket when the link is down, so only the main loop may call it.
+    volatile bool _connected = false;
     volatile bool _statePublishPending = false;  // Flag for pending state publish request
 
     // Non-blocking state machine

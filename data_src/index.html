@@ -162,15 +162,15 @@
 <summary><span class="ico"><svg class="i"><use href="#i-tag"/></svg></span><span class="grow"><b>Name</b><span class="muted sm" id="name-sum">--</span></span><svg class="i chev"><use href="#i-chev"/></svg></summary>
 <form id="device-form" class="body">
 <label class="field">Device name<input type="text" id="device-name" maxlength="31" required></label>
-<span class="muted sm">Shown in Home Assistant after a restart.</span>
+<span class="muted sm">Also used in Home Assistant.</span>
 <button type="submit" class="btn">Save</button>
 </form>
 </details>
 <details class="row">
 <summary><span class="ico"><svg class="i"><use href="#i-lock"/></svg></span><span class="grow"><b>Passwords</b><span class="muted sm" id="pass-sum">--</span></span><svg class="i chev"><use href="#i-chev"/></svg></summary>
 <form id="pass-form" class="body">
-<label class="field">OTA password<input type="password" id="p-ota" minlength="8" placeholder="New password (min. 8 characters)"></label>
-<label class="field">WiFi access point password<input type="password" id="p-ap" minlength="8" placeholder="New password (min. 8 characters)"></label>
+<label class="field">OTA password<input type="password" id="p-ota" minlength="8" maxlength="31" placeholder="New password (8-31 characters)"></label>
+<label class="field">WiFi access point password<input type="password" id="p-ap" minlength="8" maxlength="31" placeholder="New password (8-31 characters)"></label>
 <span class="muted sm">A restart is needed to apply new passwords.</span>
 <button type="submit" class="btn">Save</button>
 </form>

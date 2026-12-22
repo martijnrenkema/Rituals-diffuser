@@ -88,70 +88,10 @@ void FanController::loop() {
         }
     }
 
-    // Handle calibration - takes over fan control completely
+    // Calibration takes over fan control completely
     if (_calibrating) {
-        // Timeout after 60 seconds to prevent infinite calibration
-        if (now - _calibrationStart >= 60000) {
-            _calibrating = false;
-            _isOn = false;
-#ifdef PLATFORM_ESP8266
-            analogWrite(FAN_PWM_PIN, 0);
-#else
-            FAN_LEDC_WRITE(0);
-#endif
-            _currentPWM = 0;
-            Serial.println("[FAN] Calibration timeout - aborted after 60s");
-            notifyStateChange();  // Update LED + MQTT to reflect fan is now off
-            return;
-        }
-
-        // Wait at least 800ms between steps to allow RPM to stabilize
-        if (now - _lastCalibrationStep >= 800) {
-            _lastCalibrationStep = now;
-
-            Serial.printf("[FAN] Calibrating... PWM=%d, RPM=%d\n", _calibrationPWM, _rpm);
-
-            if (_rpm > 200) {
-                // Fan is spinning! Found the minimum PWM (threshold 200 RPM to avoid noise)
-                _minPWM = _calibrationPWM;
-                storage.setFanMinPWM(_minPWM);
-                _calibrating = false;
-                _isOn = false;
-
-                // Turn off fan after calibration
-#ifdef PLATFORM_ESP8266
-                analogWrite(FAN_PWM_PIN, 0);
-#else
-                FAN_LEDC_WRITE(0);
-#endif
-                _currentPWM = 0;
-
-                Serial.printf("[FAN] Calibration complete! minPWM = %d\n", _minPWM);
-                notifyStateChange();  // Update LED + MQTT to reflect fan is now off
-            } else if (_calibrationPWM < 250) {
-                // Increase PWM and try again
-                _calibrationPWM += 5;
-#ifdef PLATFORM_ESP8266
-                analogWrite(FAN_PWM_PIN, _calibrationPWM);
-#else
-                FAN_LEDC_WRITE(_calibrationPWM);
-#endif
-                _currentPWM = _calibrationPWM;
-            } else {
-                // Reached max PWM, something is wrong
-                _calibrating = false;
-                _isOn = false;
-#ifdef PLATFORM_ESP8266
-                analogWrite(FAN_PWM_PIN, 0);
-#else
-                FAN_LEDC_WRITE(0);
-#endif
-                _currentPWM = 0;
-                Serial.println("[FAN] Calibration failed - no RPM detected");
-                notifyStateChange();  // Update LED + MQTT to reflect fan is now off
-            }
-        }
-        return;  // Skip normal fan logic during calibration
+        runCalibration(now);
+        return;
     }
 
     // Update runtime statistics every minute
@@ -204,6 +144,64 @@ void FanController::loop() {
     }
 }
 
+// Ramp the PWM up in small steps until the tachometer shows rotation
+void FanController::runCalibration(unsigned long now) {
+    unsigned long elapsed = now - _calibrationStart;
+    if (elapsed >= FAN_CALIBRATION_TIMEOUT_MS) {
+        Serial.println("[FAN] Calibration timeout");
+        endCalibration();
+        return;
+    }
+
+    // A fan that was running keeps turning for a few seconds. Wait until it
+    // stands still, or that rotation is mistaken for the minimum PWM. A fan
+    // that never stops at PWM 0 simply gets minimum 0.
+    if (_calibrationSpinDown) {
+        bool stopped = elapsed >= 1000 && _rpm <= FAN_STALL_RPM;
+        if (!stopped && elapsed < FAN_SPIN_DOWN_MAX_MS) return;
+        _calibrationSpinDown = false;
+        _calibrationSteadySince = 0;
+    }
+
+    // Below its real minimum the fan doesn't stand still: it jerks for a few
+    // seconds and stops again. Only uninterrupted rotation counts.
+    bool turning = _rpm > FAN_STALL_RPM;
+    if (!turning) {
+        _calibrationSteadySince = 0;
+        if (now - _lastCalibrationStep < 800) return;  // Give the RPM time to respond
+    } else {
+        if (_calibrationSteadySince == 0) {
+            _calibrationSteadySince = now > 0 ? now : 1;
+            return;
+        }
+        if (now - _calibrationSteadySince < FAN_CALIBRATION_STEADY_MS) return;
+    }
+    _lastCalibrationStep = now;
+
+    Serial.printf("[FAN] Calibrating... PWM=%d, RPM=%d\n", _calibrationPWM, _rpm);
+
+    if (turning) {
+        _minPWM = _calibrationPWM;
+        storage.setFanMinPWM(_minPWM);
+        Serial.printf("[FAN] Calibration complete! minPWM = %d\n", _minPWM);
+        endCalibration();
+    } else if (_calibrationPWM < 250) {
+        _calibrationPWM += 5;
+        writePWM(_invertPWM ? 255 - _calibrationPWM : _calibrationPWM);
+    } else {
+        Serial.println("[FAN] Calibration failed - no RPM detected");
+        logger.warn("Fan calibration failed: no rotation detected");
+        endCalibration();
+    }
+}
+
+void FanController::endCalibration() {
+    _calibrating = false;
+    _isOn = false;
+    applyPWM(0);
+    notifyStateChange();  // LED + MQTT: the fan is off now
+}
+
 void FanController::setSpeed(uint8_t percent) {
     // Block external speed changes while auto-calibration owns the PWM output -
     // otherwise the loop's calibration ramp races against applyPWM() here and
@@ -226,12 +224,9 @@ void FanController::setSpeed(uint8_t percent) {
         return;  // turnOff() calls notifyStateChange()
     }
 
-    if (_isOn) {
-        if (_intervalMode && !_intervalCurrentlyOn) {
-            // In interval off phase, don't apply yet
-        } else {
-            applyPWM(percent);
-        }
+    // Not during an interval pause: the new speed applies when it ends
+    if (targetPercent() > 0) {
+        applyPWM(percent);
     }
     notifyStateChange();
 }
@@ -248,11 +243,13 @@ void FanController::turnOn() {
     touch();  // Also restarts the failsafe period when already on
     if (!_isOn || _speed == 0) {
         _isOn = true;
-        if (_speed == 0) _speed = 50; // Default to 50% if not set
+        // Slider was moved to 0 (= off): resume at the last saved speed
+        if (_speed == 0) _speed = storage.getSettings().fanSpeed;
+        if (_speed == 0) _speed = 50;
 
         // Start session timer
         _sessionStartTime = millis();
-        _lastRuntimeSave = millis();
+        _lastRuntimeSave = millis() - _runtimeCarryMs;
 
         // Soft start
         _softStartTime = millis();
@@ -272,19 +269,20 @@ void FanController::turnOn() {
 
 void FanController::turnOff() {
     if (_calibrating) {
-        Serial.println("[FAN] turnOff ignored: calibration in progress");
+        // "Off" always wins. Updates rely on this: they stop the main loop,
+        // which would leave the fan running at the last calibration step.
+        Serial.println("[FAN] Calibration aborted (fan turned off)");
+        endCalibration();
         return;
     }
 
-    // Save remaining runtime since last periodic save (avoid double counting)
-    if (_isOn && _lastRuntimeSave > 0) {
-        uint32_t minutesSinceLastSave = (millis() - _lastRuntimeSave) / 60000;
-        if (minutesSinceLastSave > 0) {
-            storage.addRuntimeMinutes(minutesSinceLastSave);
-            _sessionRuntime += minutesSinceLastSave;
-        }
+    // Store the runtime (also to flash: ensures no data loss on ESP8266) and
+    // carry the rest of the last minute over to the next session
+    if (_isOn) {
+        unsigned long now = millis();
+        storeRuntime(now);
+        _runtimeCarryMs = now - _lastRuntimeSave;
     }
-    // Flush any pending runtime to flash (ensures no data loss on ESP8266)
     storage.flushRuntime();
 
     _isOn = false;
@@ -314,6 +312,12 @@ bool FanController::isOn() {
 }
 
 void FanController::setTimer(uint16_t minutes) {
+    if (_calibrating) {
+        // The fan can't be turned on now; a timer without a running fan would
+        // only leave a countdown behind
+        Serial.println("[FAN] setTimer ignored: calibration in progress");
+        return;
+    }
     touch();
     if (minutes > 0) {
         _timerStartTime = millis();
@@ -374,7 +378,7 @@ bool FanController::isIntervalMode() {
     return _intervalMode;
 }
 
-void FanController::setIntervalTimes(uint8_t onSeconds, uint8_t offSeconds) {
+void FanController::setIntervalTimes(int onSeconds, int offSeconds) {
     touch();
     _intervalOnTime = constrain(onSeconds, INTERVAL_MIN, INTERVAL_MAX);
     _intervalOffTime = constrain(offSeconds, INTERVAL_MIN, INTERVAL_MAX);
@@ -470,8 +474,6 @@ void FanController::applyPWM(uint8_t percent) {
         pwmValue = 255 - pwmValue;
     }
 
-    _currentPWM = pwmValue;
-
     // Track the effective output for stall detection and usage accounting
     accumulateUsage(millis());  // Close the period at the old speed
     bool driving = percent > 0;
@@ -485,17 +487,23 @@ void FanController::applyPWM(uint8_t percent) {
     Serial.printf("[FAN] PWM: %d%% -> raw=%d (min=%d, invert=%s)\n",
                   percent, pwmValue, _minPWM, _invertPWM ? "yes" : "no");
 
+    writePWM(pwmValue);
+}
+
+void FanController::writePWM(uint8_t value) {
+    _currentPWM = value;
 #ifdef PLATFORM_ESP8266
-    // ESP8266: GPIO4 = PWM speed control
-    analogWrite(FAN_PWM_PIN, pwmValue);
+    analogWrite(FAN_PWM_PIN, value);
 #else
-    // ESP32: LEDC PWM speed control
-    FAN_LEDC_WRITE(pwmValue);
+    FAN_LEDC_WRITE(value);
 #endif
 }
 
 void FanController::setRawPWM(uint8_t value) {
-    _currentPWM = value;
+    if (_calibrating) {
+        Serial.println("[FAN] setRawPWM ignored: calibration in progress");
+        return;
+    }
     Serial.printf("[FAN] Raw PWM set to: %d\n", value);
 
     // Diagnostic output outside the normal speed mapping: don't judge stalls
@@ -504,20 +512,17 @@ void FanController::setRawPWM(uint8_t value) {
     _outputOn = false;
     _lowRpmSamples = 0;
 
-#ifdef PLATFORM_ESP8266
-    analogWrite(FAN_PWM_PIN, value);
-#else
-    FAN_LEDC_WRITE(value);
-#endif
+    writePWM(value);
 }
 
 void FanController::setInvertPWM(bool invert) {
     _invertPWM = invert;
     Serial.printf("[FAN] PWM invert: %s\n", invert ? "enabled" : "disabled");
 
-    // Re-apply current speed with new inversion setting
-    if (_isOn) {
-        applyPWM(_speed);
+    // Re-apply the output with the new inversion setting. Also when off or in
+    // an interval pause: "off" is the opposite level now.
+    if (!_calibrating) {
+        applyPWM(targetPercent());
     }
 }
 
@@ -543,17 +548,13 @@ void FanController::startCalibration() {
 
     // Start calibration
     _calibrating = true;
+    _calibrationSpinDown = true;
     _calibrationPWM = 0;
     _calibrationStart = millis();
-    _lastCalibrationStep = millis() - 500;  // Allow first step soon
+    _lastCalibrationStep = _calibrationStart;
 
-    // Start with PWM 0
-#ifdef PLATFORM_ESP8266
-    analogWrite(FAN_PWM_PIN, 0);
-#else
-    FAN_LEDC_WRITE(0);
-#endif
-    _currentPWM = 0;
+    // Start with the output off
+    applyPWM(0);
 }
 
 void FanController::setMinPWM(uint8_t value) {
@@ -561,8 +562,8 @@ void FanController::setMinPWM(uint8_t value) {
     storage.setFanMinPWM(value);
     Serial.printf("[FAN] minPWM set to: %d\n", value);
 
-    // Re-apply current speed with new minimum
-    if (_isOn) {
+    // Re-apply the current speed with the new minimum (an interval pause stays off)
+    if (targetPercent() > 0) {
         applyPWM(_speed);
     }
 }
@@ -580,15 +581,22 @@ void FanController::updateRuntimeStats() {
 
     // Save runtime every 30 minutes while running (reduced frequency to minimize flash wear)
     if (now - _lastRuntimeSave >= 1800000) {  // 30 minutes
-        uint32_t minutesSinceLastSave = (now - _lastRuntimeSave) / 60000;
-        if (minutesSinceLastSave > 0) {
-            storage.addRuntimeMinutes(minutesSinceLastSave);
-            _sessionRuntime += minutesSinceLastSave;
-            _lastRuntimeSave = now;
-            Serial.printf("[FAN] Runtime saved: +%d min (total: %d min)\n",
-                          minutesSinceLastSave, storage.getTotalRuntimeMinutes());
-        }
+        storeRuntime(now);
     }
+}
+
+// Add the whole minutes since the last call to the stored total. The rest of
+// the current minute stays counted for the next call.
+void FanController::storeRuntime(unsigned long now) {
+    uint32_t minutes = (now - _lastRuntimeSave) / 60000;
+    if (minutes == 0) return;
+    storage.addRuntimeMinutes(minutes);
+    _lastRuntimeSave += minutes * 60000UL;
+}
+
+void FanController::saveRuntime() {
+    if (_isOn) storeRuntime(millis());
+    storage.flushRuntime();
 }
 
 uint32_t FanController::getSessionRuntimeMinutes() {
@@ -600,7 +608,7 @@ uint32_t FanController::getTotalRuntimeMinutes() {
     // Storage already contains everything up to _lastRuntimeSave (saved every
     // 30 min while running), so only add the part that isn't stored yet.
     uint32_t unsaved = 0;
-    if (_isOn && _lastRuntimeSave > 0) {
+    if (_isOn) {
         unsaved = (millis() - _lastRuntimeSave) / 60000;
     }
     return storage.getTotalRuntimeMinutes() + unsaved;

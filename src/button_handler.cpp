@@ -66,6 +66,11 @@ void ButtonHandler::handleButton(Button& btn) {
         // Held long enough to warn (e.g. "factory reset coming")
         if (btn.warnMs > 0 && !btn.warningFired && held >= btn.warnMs) {
             btn.warningFired = true;
+            // Count on from the warning: after a blocked loop (HTTPS, MQTT
+            // connect) the full hold time may already have passed, and the
+            // factory reset would follow without the LED ever showing it
+            btn.pressTime = now - btn.warnMs;
+            held = btn.warnMs;
             Serial.printf("[BTN] GPIO%d hold warning\n", btn.pin);
             if (btn.callback) btn.callback(ButtonEvent::HOLD_WARNING);
         }

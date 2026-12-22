@@ -28,6 +28,9 @@ public:
     void connect(const char* ssid, const char* password);
     void disconnect();
     bool isConnected();
+    // Factory reset: erase the credentials the WiFi driver stores by itself.
+    // Drops the connection.
+    void eraseCredentials();
 
     // AP Mode
     void startAP();
@@ -76,6 +79,7 @@ private:
     void checkRoaming(unsigned long now);
 
     void setState(WifiStatus state);
+    void apFailed();
     void generateAPName();
 };
 

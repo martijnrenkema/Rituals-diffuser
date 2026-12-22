@@ -134,6 +134,9 @@
 #define FAN_STALL_RPM       200     // Below this the fan counts as not turning
 #define FAN_STALL_GRACE_MS  3000    // Spin-up time after the output switches on
 #define FAN_STALL_SAMPLES   5       // Consecutive low samples (1 s each) before reporting
+#define FAN_CALIBRATION_STEADY_MS 5000   // Rotation must last this long to count (jerks: up to ~3 s)
+#define FAN_CALIBRATION_TIMEOUT_MS 120000 // Abort a calibration that never finishes
+#define FAN_SPIN_DOWN_MAX_MS 10000   // Calibration: longest wait for a running fan to stop
 #define FAN_SPEED_SAVE_DELAY_MS 5000 // Persist speed only after it stopped changing (flash wear)
 
 // ===========================================
@@ -241,6 +244,7 @@
 #define LED_BLINK_FAST          100     // WiFi connecting
 #define LED_BLINK_SLOW          500     // AP mode / factory reset warning
 #define LED_DEFAULT_BRIGHTNESS  100     // Daytime brightness (%) - night mode dims below this
+#define NIGHT_MODE_CHECK_INTERVAL_MS 5000 // How often the day/night state is evaluated
 
 // ===========================================
 // Misc
@@ -251,7 +255,7 @@
 // ===========================================
 // Firmware Version (centralized)
 // ===========================================
-#define FIRMWARE_VERSION        "2.0.2"
+#define FIRMWARE_VERSION        "2.0.3"
 
 // ===========================================
 // Update Checker Settings

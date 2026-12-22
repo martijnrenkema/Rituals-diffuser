@@ -24,8 +24,11 @@ void WiFiManager::begin() {
 #if defined(ESP32)
     // Maximize WiFi range: set TX power to maximum (19.5 dBm)
     WiFi.setTxPower(WIFI_POWER_19_5dBm);
-    // Disable WiFi power saving for more stable connection
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    // Disable WiFi power saving for more stable connection. Through setSleep():
+    // the framework applies its own setting (default: power saving on) every
+    // time the station starts, which would undo a direct esp_wifi_set_ps()
+    // after AP mode.
+    WiFi.setSleep(WIFI_PS_NONE);
     Serial.println("[WIFI] TX power set to max, power saving disabled");
     // With several APs broadcasting the same SSID, the default fast scan joins
     // the first match found (lowest channel), not the strongest one. Scan all
@@ -96,9 +99,15 @@ void WiFiManager::loop() {
                 setState(WifiStatus::CONNECTED);
                 Serial.printf("[WIFI] Reconnected (SDK auto-reconnect), IP: %s\n", WiFi.localIP().toString().c_str());
                 logger.info("WiFi reconnected");
-            } else if (_ssid[0] != '\0' && now - _lastReconnectAttempt >= WIFI_RECONNECT_INTERVAL) {
-                Serial.println("[WIFI] Attempting reconnect...");
-                connect(_ssid, _password);
+            } else if (now - _lastReconnectAttempt >= WIFI_RECONNECT_INTERVAL) {
+                if (_ssid[0] != '\0') {
+                    Serial.println("[WIFI] Attempting reconnect...");
+                    connect(_ssid, _password);
+                } else {
+                    // No network configured and the AP failed to start: keep
+                    // trying, it is the only way to set the diffuser up
+                    startAP();
+                }
             }
             break;
 
@@ -173,6 +182,16 @@ void WiFiManager::disconnect() {
     Serial.println("[WIFI] Disconnected");
 }
 
+void WiFiManager::eraseCredentials() {
+#ifdef PLATFORM_ESP8266
+    // Only stored by early firmware versions (persistent mode was on then)
+    WiFi.persistent(true);
+    WiFi.disconnect(false, true);
+#else
+    WiFi.eraseAP();  // The ESP32 driver keeps its own copy in NVS
+#endif
+}
+
 bool WiFiManager::isConnected() {
     return _state == WifiStatus::CONNECTED && WiFi.status() == WL_CONNECTED;
 }
@@ -200,6 +219,7 @@ void WiFiManager::startAP() {
     if (!apStarted) {
         Serial.println("[WIFI] ERROR: Failed to start AP!");
         logger.error("Failed to start AP");
+        apFailed();
         return;
     }
 
@@ -211,6 +231,7 @@ void WiFiManager::startAP() {
     if (currentIP == IPAddress(0, 0, 0, 0)) {
         Serial.println("[WIFI] ERROR: AP IP is 0.0.0.0!");
         logger.error("AP IP invalid");
+        apFailed();
         return;
     }
 
@@ -227,6 +248,13 @@ void WiFiManager::startAP() {
 
     // DNS server will be started after webserver is ready (in main.cpp)
     // This prevents race condition where DNS redirects before webserver is listening
+}
+
+// Leave the current state, or the connect timeout that led here fires again on
+// every loop. The normal reconnect interval decides when to try again.
+void WiFiManager::apFailed() {
+    _lastReconnectAttempt = millis();
+    setState(WifiStatus::DISCONNECTED);
 }
 
 void WiFiManager::stopAP() {
@@ -293,8 +321,13 @@ void WiFiManager::checkRoaming(unsigned long now) {
         if (n < 0) return;  // scan failed
 
         int8_t currentRssi = WiFi.RSSI();
+        const uint8_t* bssidPtr = WiFi.BSSID();
+        if (bssidPtr == nullptr) {  // Connection just dropped
+            WiFi.scanDelete();
+            return;
+        }
         uint8_t currentBssid[6];
-        memcpy(currentBssid, WiFi.BSSID(), 6);
+        memcpy(currentBssid, bssidPtr, 6);
 
         int best = -1;
         int32_t bestRssi = -127;

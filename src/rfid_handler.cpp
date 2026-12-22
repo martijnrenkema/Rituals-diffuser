@@ -72,6 +72,11 @@ static uint8_t writeFailures = 0;
 static uint32_t usageOnTag = 0;          // Page-6 value last read from / written to the tag
 static uint32_t pendingSeconds = 0;      // Full-speed seconds not yet counted as a minute
 static unsigned long lastUsageWrite = 0; // millis() of the last page-6 write
+// Count of the last cartridge that was read, to continue when the same one is
+// detected again. Its tag can be behind: write-back is off or had not run yet.
+static char countedUID[24] = "";
+static uint32_t countedMinutes = 0;
+static uint32_t countedSeconds = 0;
 #ifndef PLATFORM_ESP8266
 static char lastPagesHex[48 * 8 + 1] = "";  // Read-only dump of pages 0-47 (ESP32 only)
 #endif
@@ -428,6 +433,11 @@ void rfidLoop() {
     }
 
     // NIEUWE KAART - volledige verwerking
+    if (usageValid) {  // Still the values of the previous cartridge
+        strlcpy(countedUID, lastUID, sizeof(countedUID));
+        countedMinutes = lastUsageMinutes;
+        countedSeconds = pendingSeconds;
+    }
     strncpy(lastUID, uid, sizeof(lastUID) - 1);
     lastUID[sizeof(lastUID) - 1] = '\0';
 
@@ -606,9 +616,14 @@ void rfidLoop() {
                       (unsigned)lastUsageMinutes, (unsigned)lastFirstUse);
     }
 
-    // Usage accounting starts from the tag's own value
+    // Usage accounting starts from the tag's own value, or continues with our
+    // count if this is the same cartridge and we counted further
     usageOnTag = lastUsageMinutes;
     pendingSeconds = 0;
+    if (usageValid && strcmp(lastUID, countedUID) == 0 && countedMinutes >= lastUsageMinutes) {
+        lastUsageMinutes = countedMinutes;
+        pendingSeconds = countedSeconds;
+    }
     writeFailures = 0;
     lastUsageWrite = millis();
     tagWritable = usageValid && checkTagWritable();

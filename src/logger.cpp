@@ -3,6 +3,7 @@
 #include <time.h>
 #include <stdarg.h>
 #include "filesystem.h"
+#include "state_lock.h"
 
 Logger logger;
 
@@ -159,8 +160,12 @@ bool Logger::saveToFile() {
     return true;
 }
 
-void Logger::save() {
+void Logger::save(bool force) {
     if (!_dirty) return;
+    if (force) {
+        saveToFile();
+        return;
+    }
 
     unsigned long now = millis();
     bool dueByUrgent = _urgentSave;
@@ -180,10 +185,6 @@ void Logger::save() {
     } else {
         _lastFailureTime = now;
     }
-}
-
-bool Logger::needsUrgentSave() const {
-    return _urgentSave;
 }
 
 void Logger::info(const char* message) {
@@ -226,6 +227,9 @@ void Logger::errorf(const char* format, ...) {
 }
 
 void Logger::addEntry(LogLevel level, const char* message) {
+    // The update checker logs without holding the lock, while a web request
+    // may be reading or adding entries (ESP32; recursive, so nesting is fine)
+    StateLock lock;
     LogEntry& entry = _entries[_head];
 
     entry.uptimeMs = millis();
@@ -300,6 +304,20 @@ const char* Logger::levelToString(LogLevel level) {
     }
 }
 
+// Counts what is printed to it and drops the data
+class CountingPrint : public Print {
+public:
+    size_t count = 0;
+    size_t write(uint8_t) override { count++; return 1; }
+    size_t write(const uint8_t*, size_t size) override { count += size; return size; }
+};
+
+size_t Logger::jsonLength() {
+    CountingPrint counter;
+    streamJson(counter);
+    return counter.count;
+}
+
 void Logger::streamJson(Print& out) {
     out.print('[');
 
@@ -316,14 +334,15 @@ void Logger::streamJson(Print& out) {
                    (unsigned long)entry->epochTime,
                    levelToString(entry->level));
 
-        // Escape quotes, backslashes, and newlines in the message
+        // Escape quotes, backslashes and newlines in the message. Other control
+        // characters (e.g. from an SSID) are not allowed in JSON: drop them.
         for (const char* p = entry->message; *p; p++) {
             char c = *p;
             if (c == '"')       out.print("\\\"");
             else if (c == '\\') out.print("\\\\");
             else if (c == '\n') out.print("\\n");
             else if (c == '\r') out.print("\\r");
-            else                out.write(c);
+            else if ((unsigned char)c >= 0x20) out.write(c);
         }
 
         out.print("\"}");

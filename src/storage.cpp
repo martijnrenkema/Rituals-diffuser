@@ -115,6 +115,7 @@ void Storage::save(const DiffuserSettings& settings) {
 
 #ifdef PLATFORM_ESP8266
     eepromWrite(_settings);
+    _pendingRuntimeMinutes = 0;  // Part of the settings, so stored as well
 #else
     prefs.putString(NVS_WIFI_SSID, settings.wifiSsid);
     prefs.putString(NVS_WIFI_PASS, settings.wifiPassword);

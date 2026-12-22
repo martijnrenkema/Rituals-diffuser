@@ -63,11 +63,13 @@ public:
     // chunked out without ever holding the full payload in RAM.
     void streamJson(Print& out);
 
-    // Save logs to SPIFFS (called periodically)
-    void save();
+    // Exact number of bytes streamJson() writes, to size the response buffer
+    size_t jsonLength();
 
-    // Check if urgent save is needed (for main loop)
-    bool needsUrgentSave() const;
+    // Save logs to the filesystem if they changed. Warnings and errors are
+    // saved at once, other entries at most once a minute. force = save now
+    // (before a restart).
+    void save(bool force = false);
 
 private:
     LogEntry _entries[MAX_LOG_ENTRIES];

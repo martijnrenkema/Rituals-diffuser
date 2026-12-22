@@ -62,9 +62,13 @@ static char _mqttTopic[96];
 void MQTTHandler::begin() {
     _instance = this;
 
-    // Set socket timeout to prevent blocking for 15+ seconds when broker is offline
-    // This limits the connect() blocking time to ~3 seconds
+    // Limit how long connect() blocks the main loop when the broker is offline
+    // to ~3 seconds. The unit differs per platform: ESP32 takes seconds.
+#ifdef PLATFORM_ESP8266
     _wifiClient.setTimeout(3000);
+#else
+    _wifiClient.setTimeout(3);
+#endif
 
     _mqttClient.setClient(_wifiClient);
     _mqttClient.setCallback(mqttCallback);
@@ -89,7 +93,8 @@ void MQTTHandler::begin() {
 }
 
 void MQTTHandler::loop() {
-    if (!_mqttClient.connected()) {
+    _connected = _mqttClient.connected();
+    if (!_connected) {
         unsigned long now = millis();
         if (now - _lastReconnect >= _reconnectInterval) {
             _lastReconnect = now;
@@ -110,6 +115,7 @@ void MQTTHandler::loop() {
                 const char* pass = _password.length() > 0 ? _password.c_str() : nullptr;
                 if (_mqttClient.connect(clientId.c_str(), user, pass,
                                         _mqttTopic, 0, true, "offline")) {
+                    _connected = true;
                     _reconnectInterval = MQTT_RECONNECT_INTERVAL;
                     Serial.println("[MQTT] Connected");
                     logger.infof("MQTT connected to %s:%d", _host.c_str(), _port);
@@ -151,6 +157,13 @@ void MQTTHandler::loop() {
 
         // Process non-blocking publish state machine
         processPublishStateMachine();
+
+        // Device name changed: send the discovery again (ends with a state publish)
+        if (_discoveryPending && _publishState == MqttPublishState::IDLE) {
+            _discoveryPending = false;
+            _publishState = MqttPublishState::DISC_FAN;
+            _lastPublishStep = millis();
+        }
 
         // Handle state publish requests (interrupt-safe flag check)
         // Check flag inside critical section to prevent race condition
@@ -449,10 +462,11 @@ void MQTTHandler::disconnect() {
         publishAvailability(false);
         _mqttClient.disconnect();
     }
+    _connected = false;
 }
 
 bool MQTTHandler::isConnected() {
-    return _mqttClient.connected();
+    return _connected;
 }
 
 void MQTTHandler::mqttCallback(char* topic, byte* payload, unsigned int length) {
@@ -541,15 +555,6 @@ void MQTTHandler::handleMessage(const char* topic, const char* payload) {
 
     // Request state publish (non-blocking)
     requestStatePublish();
-}
-
-void MQTTHandler::publishDiscovery() {
-    // Start the discovery state machine (non-blocking)
-    if (_publishState == MqttPublishState::IDLE) {
-        _publishState = MqttPublishState::DISC_FAN;
-        _lastPublishStep = millis();
-        Serial.println("[MQTT] Publishing Home Assistant discovery...");
-    }
 }
 
 void MQTTHandler::publishFanDiscovery() {
@@ -892,49 +897,6 @@ void MQTTHandler::publishCartridgeBinarySensorDiscovery() {
 void MQTTHandler::publishScentSensorDiscovery() {}
 void MQTTHandler::publishCartridgeBinarySensorDiscovery() {}
 #endif
-
-void MQTTHandler::removeDiscovery() {
-    const char* id = _deviceId.c_str();
-    const char* pre = MQTT_DISCOVERY_PREFIX;
-
-    // Remove all discovery configs by publishing empty payload
-    // Must mirror every entity published in processPublishStateMachine() DISC_* states
-    const char* suffixes[] = {
-        "fan/rd_%s/config",
-        "switch/rd_%s_int/config",
-        "number/rd_%s_ion/config",
-        "number/rd_%s_ioff/config",
-        "sensor/rd_%s_rem/config",
-        "sensor/rd_%s_rpm/config",
-        "binary_sensor/rd_%s_fanprob/config",
-        "sensor/rd_%s_wifi/config",
-        "sensor/rd_%s_trun/config",
-        "binary_sensor/rd_%s_upd/config",
-        "sensor/rd_%s_latver/config",
-        "sensor/rd_%s_curver/config",
-        "sensor/rd_%s_scent/config",
-        "binary_sensor/rd_%s_cartridge/config",
-        "sensor/rd_%s_cartuse/config"
-    };
-
-    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
-        char suffix[64];
-        snprintf(suffix, sizeof(suffix), suffixes[i], id);
-        snprintf(_mqttTopic, sizeof(_mqttTopic), "%s/%s", pre, suffix);
-        _mqttClient.publish(_mqttTopic, "", true);
-    }
-
-    _discoveryPublished = false;
-    Serial.println("[MQTT] Discovery removed");
-}
-
-void MQTTHandler::publishState() {
-    // Start the state publish state machine (non-blocking)
-    if (_publishState == MqttPublishState::IDLE) {
-        _publishState = MqttPublishState::STATE_FAN;
-        _lastPublishStep = millis();
-    }
-}
 
 void MQTTHandler::publishAvailability(bool online) {
     snprintf(_mqttTopic, sizeof(_mqttTopic), "%s_%s/availability", MQTT_TOPIC_PREFIX, _deviceId.c_str());
