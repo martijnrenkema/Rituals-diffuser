@@ -9,7 +9,7 @@ Custom firmware for the Rituals Perfume Genie diffuser (V1 and V2). Replaces the
 
 ![Version](https://img.shields.io/badge/Version-2.0.3-brightgreen)
 ![ESP32](https://img.shields.io/badge/ESP32-Tested-blue)
-![ESP32-C3](https://img.shields.io/badge/ESP32--C3-Supported-blue)
+![ESP32-C3](https://img.shields.io/badge/ESP32--C3-Tested-blue)
 ![ESP8266](https://img.shields.io/badge/ESP8266-Tested-blue)
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-Build-orange)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-MQTT-41BDF5)
@@ -49,7 +49,7 @@ Custom firmware for the Rituals Perfume Genie diffuser (V1 and V2). Replaces the
 ### Option 1: Pre-built Binaries (Easiest)
 
 1. Download the latest release from [Releases](https://github.com/martijnrenkema/Rituals-diffuser/releases)
-2. Flash using esptool or web flasher (see Installation section)
+2. Flash using esptool (see [Installation](#installation))
 
 ### Option 2: Build from Source
 
@@ -161,6 +161,10 @@ esptool.py --port /dev/cu.usbserial-XXXX read_flash 0x00000 0x200000 rituals_bac
 pio run -e esp32dev -t upload --upload-port /dev/cu.usbserial-XXXX
 pio run -e esp32dev -t uploadfs --upload-port /dev/cu.usbserial-XXXX
 
+# For ESP32-C3 SuperMini (native USB)
+pio run -e esp32c3_supermini -t upload --upload-port /dev/cu.usbmodem-XXXX
+pio run -e esp32c3_supermini -t uploadfs --upload-port /dev/cu.usbmodem-XXXX
+
 # For ESP8266
 pio run -e esp8266 -t upload --upload-port /dev/cu.usbserial-XXXX
 pio run -e esp8266 -t uploadfs --upload-port /dev/cu.usbserial-XXXX
@@ -176,6 +180,10 @@ pio run -e esp8266 -t uploadfs --upload-port /dev/cu.usbserial-XXXX
 > | ESP8266 | `littlefs_esp8266.bin` | `0x1E0000` |
 > | ESP32 | `firmware_esp32.bin` | `0x10000` |
 > | ESP32 | `spiffs_esp32.bin` | `0x3D0000` |
+> | ESP32-C3 | `firmware_esp32c3.bin` | `0x10000` |
+> | ESP32-C3 | `spiffs_esp32c3.bin` | `0x3D0000` |
+>
+> **New ESP32 or ESP32-C3 board?** Use Method A for the first flash. It also writes the bootloader and the partition table this firmware needs; the release files don't contain those.
 >
 > **Web flashers don't work!** Tools like ESPHome Flasher only flash to one address. Use `esptool.py` instead.
 >
@@ -189,6 +197,10 @@ esptool.py --port /dev/cu.usbserial-XXXX --chip esp8266 --baud 460800 \
 # For ESP32 - flash BOTH files:
 esptool.py --port /dev/cu.usbserial-XXXX --chip esp32 --baud 460800 \
   write_flash 0x10000 firmware_esp32.bin 0x3D0000 spiffs_esp32.bin
+
+# For ESP32-C3 - flash BOTH files:
+esptool.py --port /dev/cu.usbmodem-XXXX --chip esp32c3 --baud 460800 \
+  write_flash 0x10000 firmware_esp32c3.bin 0x3D0000 spiffs_esp32c3.bin
 ```
 
 You can also flash them separately:
@@ -207,7 +219,7 @@ esptool.py --port /dev/cu.usbserial-XXXX --chip esp32 write_flash 0x3D0000 spiff
 1. Power on the device - LED will pulse orange (AP mode)
 2. Connect to WiFi network: `Rituals-Diffuser-XXXX`
 3. Password: `diffuser123`
-4. Open browser: `http://192.168.4.1`
+4. The setup page may open by itself (v2.0.3+). If it doesn't, open `http://192.168.4.1` in a browser
 5. Configure your WiFi credentials
 6. Device restarts and connects to your network
 
@@ -230,7 +242,9 @@ Once installed, you can update wirelessly using one of these methods:
 4. Upload the web interface (filesystem) `.bin` file
 5. Wait for restart
 
-On ESP32 / ESP32-C3 the Firmware page can also install new releases from GitHub with one click.
+On ESP32 / ESP32-C3 the Firmware page can also install new releases from GitHub with one click. On the ESP8266, uploads go through Safe Update mode, which the Firmware page starts for you.
+
+Settings are kept. Updating the web interface clears the system log, because it is stored on the same filesystem.
 
 If an upload is interrupted (for example by a weak WiFi signal), the diffuser keeps working. A failed firmware upload leaves the current firmware in place; a failed web interface upload shows a recovery page where you can upload the file again.
 
@@ -254,6 +268,10 @@ pio run -e esp32_ota -t upload
 
 # ESP32 - Filesystem (SPIFFS)
 pio run -e esp32_ota -t uploadfs
+
+# ESP32-C3 - Firmware and filesystem (SPIFFS)
+pio run -e esp32c3_ota -t upload
+pio run -e esp32c3_ota -t uploadfs
 ```
 
 **Requirements:**
@@ -270,6 +288,7 @@ For firmware updates without PlatformIO:
 
 ```bash
 # Download espota.py from Arduino ESP32/ESP8266 repository
+# ESP8266: use port 8266 instead of 3232
 python espota.py -i <device-ip> -p 3232 -a diffuser-ota -f firmware.bin
 ```
 
@@ -311,12 +330,15 @@ The device automatically appears in Home Assistant when MQTT auto-discovery is e
 | Interval Off | Number | Off-time (10-120 sec) |
 | Time Left | Sensor | Minutes until the fan turns off (timer, or else the auto-off failsafe) |
 | Fan RPM | Sensor | Current fan speed |
-| Fan Problem | Binary Sensor | Fan should run but is not turning (v1.11.1+) |
+| Fan Problem | Binary Sensor | Fan should run but is not turning (v2.0.0+) |
 | WiFi Signal | Sensor | Signal strength (dBm) |
 | Total Runtime | Sensor | Total device runtime (hours) |
-| Scent | Sensor | Current fragrance name (v1.9.0+) |
+| Scent Cartridge | Sensor | Current fragrance name (v1.9.0+) |
 | Cartridge Present | Binary Sensor | NFC cartridge detected (v1.9.0+) |
-| Cartridge Usage | Sensor | Minutes at full speed of the current cartridge, first-use date as attribute (v1.11.1+) |
+| Cartridge Usage | Sensor | Minutes at full speed of the current cartridge, first-use date as attribute (v2.0.0+) |
+| Firmware Version | Sensor | Installed firmware version |
+| Latest Version | Sensor | Newest release on GitHub |
+| Update Available | Binary Sensor | A newer release is available |
 
 ### Timer Presets
 
@@ -400,7 +422,7 @@ Outside night hours the LED runs at full brightness.
 ### OTA upload fails
 1. Ensure device is on same network
 2. Try using IP address instead of hostname
-3. Check port 3232 is not blocked
+3. Check port 3232 (ESP32) or 8266 (ESP8266) is not blocked
 4. Fallback: flash via serial connection
 
 ### Fan not spinning
@@ -408,7 +430,7 @@ The web interface shows **Fan not turning** (and Home Assistant's `Fan Problem` 
 1. Check wiring connections (PWM and tachometer wires, fan connector)
 2. Open Settings → Hardware diagnostics in the web interface
 3. Press "Test" to verify the fan works
-4. Use "Calibrate" or set the minimum PWM if the fan needs a higher starting voltage
+4. Doesn't turn, or only jerks now and then, at low speeds: press "Calibrate". It finds the lowest PWM at which the fan keeps turning and takes up to 2 minutes. Calibrated before v2.0.3? Run it again, older versions found a value that was too low
 
 <p align="center">
   <img src="docs/images/hardware-diagnostics.png" alt="Hardware Diagnostics" width="250"/>
@@ -433,7 +455,7 @@ The Genie housing is metal and shields WiFi strongly. The ESP32-C3 SuperMini's s
    - WiFi connection fails 3x (takes ~90 seconds), OR
    - Long press front button (3 seconds)
 2. Check serial log for `[WIFI] AP started` and `[WIFI] AP IP: 192.168.4.1`
-3. If `[WIFI] ERROR: Failed to start AP!` appears, try factory reset (hold rear button 5 seconds)
+3. If `[WIFI] ERROR: Failed to start AP!` appears, wait: it is retried every minute (v2.0.3+). If it keeps failing, try factory reset (hold rear button 5 seconds)
 
 **If connected but page won't load:**
 1. Use `http://192.168.4.1/` (not https!)
@@ -507,19 +529,23 @@ Look for these log messages:
 
 ```bash
 # Build firmware
-pio run -e esp32dev        # ESP32
-pio run -e esp8266         # ESP8266
+pio run -e esp32dev           # ESP32
+pio run -e esp32c3_supermini  # ESP32-C3 SuperMini
+pio run -e esp8266            # ESP8266
 
 # Build filesystem
 pio run -e esp32dev -t buildfs
+pio run -e esp32c3_supermini -t buildfs
 pio run -e esp8266 -t buildfs
 
 # Upload firmware
 pio run -e esp32dev -t upload
+pio run -e esp32c3_supermini -t upload
 pio run -e esp8266 -t upload
 
 # Upload filesystem
 pio run -e esp32dev -t uploadfs
+pio run -e esp32c3_supermini -t uploadfs
 pio run -e esp8266 -t uploadfs
 ```
 
